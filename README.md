@@ -44,11 +44,18 @@ Compare the hash with the entry in [SHA256SUMS.txt](https://github.com/rusty-win
 
 ## File safety and limits
 
-- Reads use short-lived, read-only connections on a background thread. No recent-file list or staged values are saved. Only local appearance preferences and a session lock live in `%LOCALAPPDATA%\Rusty\Query.WinUI`. **Copy original** writes to the clipboard only when pressed. No telemetry, network service or external database client is required.
+- Reads use short-lived, read-only connections on a background thread. No recent-file list or staged values are saved. Local appearance preferences, optional update settings and a session lock live in `%LOCALAPPDATA%\Rusty\Query.WinUI`. **Copy original** writes to the clipboard only when pressed. No telemetry, network service or external database client is required.
 - Use a local, unencrypted, well-formed SQLite 3 file, not an active service database or network share. Checkpointed WAL files are read as immutable snapshots to avoid creating sidecars. Query refuses a nonempty `-wal`: close the writer and checkpoint using the owning application, **never delete its log**. Blank or encrypted files and databases requiring custom extensions or collations may not open.
 - Row identities use an unshadowed rowid alias or an entire non-null primary key, including composite `WITHOUT ROWID` keys. Views, virtual tables, trigger-bearing tables, unidentifiable rows, primary keys and generated columns are read-only. Internal and shadow tables are hidden. Large cells (over 8,192 bytes) and invalid UTF-8 are summarized and make the row read-only. SQLite's connection length limit is 32 MiB.
 - Only confirmation opens the existing file for writing, without create flags. Query verifies the file header and metadata, reserves the writer with `BEGIN IMMEDIATE`, then rechecks schema, identities and complete original rows. Bound parameters keep data separate from quoted identifiers. Foreign keys are enforced. Constraint failures, unexpected affected rows, cascades or SQLite converting a proposed value to another storage class roll back the batch. Generated columns may recompute. Normal SQLite journals may be used during the transaction.
 - On conflict, inspect your pending values, discard and reload before editing again. For a type mismatch, choose a storage class compatible with the declared affinity. Open, reload and close prompt before discarding pending edits.
+
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
 
 ## Worksets and offline guide
 
