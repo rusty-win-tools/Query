@@ -1,5 +1,10 @@
 <p align="center"><img src="docs/images/banner.svg" width="100%" alt="Rusty Query: Preview database edits before committing them"></p>
 <h1 align="center"><img src="docs/images/icon.svg" width="40" height="40" align="middle" alt=""> Rusty Query</h1>
+<p align="center">
+  <a href="https://github.com/rusty-win-tools/Query/actions/workflows/windows.yml"><img src="https://github.com/rusty-win-tools/Query/actions/workflows/windows.yml/badge.svg?branch=main" alt="Windows CI and release"></a>
+  <a href="https://github.com/rusty-win-tools/Query/actions/workflows/security.yml"><img src="https://github.com/rusty-win-tools/Query/actions/workflows/security.yml/badge.svg?branch=main" alt="Repository security"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
 <p align="center"><a href="#windows-downloads">Install</a> &middot; <a href="#inspect-stage-review">Inspect, stage, review</a> &middot; <a href="#build">Build</a> &middot; <a href="https://github.com/rusty-win-tools/Query/blob/main/docs/images/icon.ico?raw=true">Windows icon</a></p>
 
 Query is a local SQLite 3 table browser and **existing-row** editor for Windows x64 and ARM64. It does not run user SQL, create databases, insert/delete rows or change schemas.
@@ -14,12 +19,12 @@ Choose the download that matches **Settings > System > About > System type**. No
 | Windows on Arm (ARM64) | [Install ARM64](https://github.com/rusty-win-tools/Query/releases/latest/download/Query-windows-arm64.msi) | [ARM64 ZIP](https://github.com/rusty-win-tools/Query/releases/latest/download/Query-windows-arm64.zip) |
 
 - **Installer:** Close the app before updating. Run the MSI, then open **Rusty Query** from Start. It installs for your account only. Uninstall in **Settings > Apps** without removing your data or portable copies.
-- **Portable:** Extract the ZIP to a folder and run `Query.exe`. No setup is required.
+- **Portable:** Extract the **entire ZIP** into a new folder and run `Query.exe`. Keep `rusty-query-engine.exe`, the runtime, resources and subfolders together.
 
-The [latest release](https://github.com/rusty-win-tools/Query/releases/latest) includes standalone executables and checksums.
-To verify an MSI, ZIP or EXE, open PowerShell in your download folder and run
-`Get-FileHash .\Query-windows-x64.msi -Algorithm SHA256`, replacing the filename with yours.
-Compare the hash with the entry for that filename in `SHA256SUMS.txt` from the same release.
+Both formats contain the WinUI 3 app, its local Rust engine, .NET and the Windows App SDK.
+`Query.exe` alone is not a portable copy. To check the download in PowerShell, run
+`Get-FileHash .\Query-windows-x64.msi -Algorithm SHA256`, replacing the filename with your MSI or ZIP.
+Compare the hash with the entry in [SHA256SUMS.txt](https://github.com/rusty-win-tools/Query/releases/latest/download/SHA256SUMS.txt) from the same release.
 
 ## Inspect, stage, review
 
@@ -39,7 +44,7 @@ Compare the hash with the entry for that filename in `SHA256SUMS.txt` from the s
 
 ## File safety and limits
 
-- Reads use short-lived, read-only connections on a background thread. No recent-file list or staged values are saved. Only local appearance preferences and a session lock live in `%LOCALAPPDATA%\Query`. **Copy original** writes to the clipboard only when pressed. No telemetry, network service or external database client is required.
+- Reads use short-lived, read-only connections on a background thread. No recent-file list or staged values are saved. Only local appearance preferences and a session lock live in `%LOCALAPPDATA%\Rusty\Query.WinUI`. **Copy original** writes to the clipboard only when pressed. No telemetry, network service or external database client is required.
 - Use a local, unencrypted, well-formed SQLite 3 file, not an active service database or network share. Checkpointed WAL files are read as immutable snapshots to avoid creating sidecars. Query refuses a nonempty `-wal`: close the writer and checkpoint using the owning application, **never delete its log**. Blank or encrypted files and databases requiring custom extensions or collations may not open.
 - Row identities use an unshadowed rowid alias or an entire non-null primary key, including composite `WITHOUT ROWID` keys. Views, virtual tables, trigger-bearing tables, unidentifiable rows, primary keys and generated columns are read-only. Internal and shadow tables are hidden. Large cells (over 8,192 bytes) and invalid UTF-8 are summarized and make the row read-only. SQLite's connection length limit is 32 MiB.
 - Only confirmation opens the existing file for writing, without create flags. Query verifies the file header and metadata, reserves the writer with `BEGIN IMMEDIATE`, then rechecks schema, identities and complete original rows. Bound parameters keep data separate from quoted identifiers. Foreign keys are enforced. Constraint failures, unexpected affected rows, cascades or SQLite converting a proposed value to another storage class roll back the batch. Generated columns may recompute. Normal SQLite journals may be used during the transaction.
@@ -64,22 +69,28 @@ Removing a workset never removes source files.
 From Hub or a shortcut, `Query.exe --handoff "C:\Example\input"` routes local
 paths through the same import flow at startup. Use supported input types only.
 
-## WinUI 3 preview
+## WinUI 3 and local builds
 
-The optional WinUI 3 interface uses a local Rust engine. It stores its own settings
-and Worksets under `%LOCALAPPDATA%\Rusty\Query.WinUI`. The release downloads
-still use the original interface; some features and shortcuts differ.
+The Windows downloads use WinUI 3 and a local Rust engine. Settings and
+Worksets live in `%LOCALAPPDATA%\Rusty\Query.WinUI`, separate from the classic app.
 
-From the repository root, with the .NET 10 SDK, Windows App Runtime 2, stable Rust
+For a framework-dependent build, use the .NET 10 SDK, Windows App Runtime 2, stable Rust
 for MSVC, Visual C++ tools and the Windows SDK:
 
 ```powershell
-dotnet build .\winui\RustyQuery.csproj -c Release -r win-x64
+dotnet build .\winui\RustyQuery.csproj -c Release -r win-x64 -p:Platform=x64
 cargo test --locked --release --manifest-path .\winui\engine\Cargo.toml
 ```
 
-Open `RustyQuery.exe` in the build output. Keep `rusty-query-engine.exe` and
+Open `Query.exe` in the build output. Keep `rusty-query-engine.exe` and
 the other output files beside it. Press **Ctrl+Alt+J** for Worksets and help.
+
+For a self-contained build, run `.\release.ps1` from the repository root.
+It checks the Rust engine, publishes the WinUI project and verifies the ZIP
+under `dist`. The root Cargo project also contains the classic interface.
+GitHub Actions builds x64 and ARM64, checks the installers against the ZIPs,
+and publishes both formats and checksums only for the current approved PR
+merge on `main`.
 
 ## Build
 
@@ -96,7 +107,7 @@ Tests create and remove isolated SQLite fixtures inside the project directory. T
 
 ### Build the Windows installer
 
-From the repository root in PowerShell 7.3 or later, with the .NET 8 SDK or newer:
+From the repository root in PowerShell 7.3 or later, with the .NET 10 SDK:
 
 ```powershell
 .\release.ps1 -Architecture x64
@@ -104,5 +115,5 @@ From the repository root in PowerShell 7.3 or later, with the .NET 8 SDK or newe
 ```
 
 Use `arm64` in both commands for Windows on Arm. The installer script restores WiX 5.0.2
-in a temporary folder and checks the packaged executable against the ZIP before writing
+in a temporary folder and checks every installed file against the ZIP before writing
 the MSI to `dist`.
