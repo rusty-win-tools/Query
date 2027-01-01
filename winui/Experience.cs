@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -21,6 +22,7 @@ public sealed partial class MainWindow
     private ScrollViewer? reviewScroll;
     private TextBox? tableFilter, columnFilter;
     private string tableSearch = "", columnSearch = "";
+    private bool stagedOnly;
     private bool working, editing, choosing;
     private bool Occupied => working || editing || choosing;
     private ulong Revision => database.ValueKind == JsonValueKind.Object ? database.GetProperty("revision").GetUInt64() : 0;
@@ -34,11 +36,12 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private static StackPanel Bar(params UIElement[] children)
+    private static TextBlock Hint(string text)
     {
-        var panel = Stack(children);
-        panel.Orientation = Orientation.Horizontal;
-        return panel;
+        var hint = Caption(text);
+        hint.TextWrapping = TextWrapping.Wrap;
+        hint.TextTrimming = TextTrimming.None;
+        return hint;
     }
 
     private static string Text(JsonElement data, string key) => data.GetProperty(key).ToString();
@@ -47,6 +50,21 @@ public sealed partial class MainWindow
     {
         Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontFamily = new FontFamily("Consolas")
     };
+
+    private static bool Numeric(string text)
+    {
+        var value = text.AsSpan(text.StartsWith("* ", StringComparison.Ordinal) ? 2 : 0);
+        return value.StartsWith("INTEGER ", StringComparison.Ordinal) || value.StartsWith("REAL ", StringComparison.Ordinal) ||
+            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+    }
+
+    private static TextBlock DatabaseValue(string text)
+    {
+        var cell = RustyUi.Cell(text, Numeric(text), text == "NULL");
+        cell.FontFamily = new FontFamily("Consolas");
+        cell.FontSize = 13;
+        return cell;
+    }
     private static ScrollViewer Scroll(FrameworkElement content, double height = double.PositiveInfinity) =>
         new() { Content = content, MaxHeight = height };
     private Button Link(string label, int index) => ActionButton(label, () => { GoTo(index); return Task.CompletedTask; });
@@ -82,9 +100,9 @@ public sealed partial class MainWindow
             filter.StartBringIntoView();
         });
         AddPage("Browse", "\uE8A5", Surface(browsePage, "Reading database"), commands:
-            Bar(ActionButton("Reload", () => Replace("reload")), ActionButton("Close file", () => Replace("close")),
+            RustyUi.Toolbar(ActionButton("Reload", () => Replace("reload")), ActionButton("Close file", () => Replace("close")),
                 ActionButton("Open database", () => Replace("open"), true)));
-        AddPage("Record", "\uE70F", Surface(recordPage, "Preparing record"), ShowRecord, Bar(Link("Browse", 0), Link("Review edits", 2)));
+        AddPage("Record", "\uE70F", Surface(recordPage, "Preparing record"), ShowRecord, RustyUi.Toolbar(Link("Browse", 0), Link("Review edits", 2)));
         reviewScroll = Surface(reviewPage, "Checking edits");
         AddPage("Review", "\uE8BD", reviewScroll, ShowReview, Link("Browse", 0));
         ShowBrowse();
@@ -134,6 +152,7 @@ public sealed partial class MainWindow
         columnFilter = null;
         firstField = 0;
         tableSearch = columnSearch = "";
+        stagedOnly = false;
         ShowBrowse();
         GoTo(0);
     }
@@ -164,21 +183,27 @@ public sealed partial class MainWindow
         tableFilter = null;
         if (!HasDatabase)
         {
-            browsePage.Children.Add(Card(Stack(Heading("Inspect an existing SQLite database"),
-                Detail("Drop a single local SQLite 3 file or press Ctrl+O. Close other writers first. Query will not open a live write-ahead log."),
-                Heading("Stage before writing"),
-                Detail("Browse and edit the preview in memory. Press Ctrl+S to review, never to write. Keep a backup before confirming a transaction."))));
+            browsePage.Children.Add(RustyUi.Empty("\uE8A5", "Drop a local SQLite 3 database here",
+                "Use Ctrl+O to choose an existing file. Close other writers first. Query will not open a live write-ahead log."));
+            browsePage.Children.Add(Hint("Edits stay in memory until you confirm a transaction. Ctrl+S opens Review and never writes to the file. Keep a backup."));
             return;
         }
         var catalog = database.GetProperty("catalog");
         int selected = database.GetProperty("selected").ValueKind == JsonValueKind.Number ? database.GetProperty("selected").GetInt32() : -1;
-        browsePage.Children.Add(Detail(Text(database, "path")));
-        if (catalog.GetArrayLength() == 0) { browsePage.Children.Add(Card(Detail("No user tables or views in this database."))); return; }
-        var filter = tableFilter = new TextBox { Header = "Filter  ·  Ctrl+F", Text = tableSearch, Width = 190, PlaceholderText = "Tables and views" };
+        var path = Hint(Text(database, "path"));
+        path.IsTextSelectionEnabled = true;
+        if (catalog.GetArrayLength() == 0)
+        {
+            browsePage.Children.Add(path);
+            browsePage.Children.Add(RustyUi.Empty("\uE8A5", "No user tables or views", "Open a different database or use F5 to reload this file."));
+            return;
+        }
+        var filter = tableFilter = new TextBox { Header = "Filter  ·  Ctrl+F", Text = tableSearch, PlaceholderText = "Table or view name" };
         var tables = new ComboBox { Header = "Tables and views", HorizontalAlignment = HorizontalAlignment.Stretch,
             PlaceholderText = "No matching objects" };
         int[] indices = [];
-        var clear = ActionButton("Clear", () => { filter.Text = ""; filter.Focus(FocusState.Keyboard); return Task.CompletedTask; });
+        var clear = IconButton("\uE711", "Clear object filter");
+        clear.Click += (_, _) => { filter.Text = ""; filter.Focus(FocusState.Keyboard); };
         var open = ActionButton("Show", OpenTable, true);
         clear.VerticalAlignment = open.VerticalAlignment = VerticalAlignment.Bottom;
         void Filter()
@@ -206,8 +231,10 @@ public sealed partial class MainWindow
             args.Handled = true;
             await GuardAsync(OpenTable);
         };
-        browsePage.Children.Add(Row(Bar(filter, clear), tables, open));
-        if (Text(database, "issue") is { Length: > 0 } issue) browsePage.Children.Add(Card(Detail(issue)));
+        var selector = RustyUi.Pair(Row(new Grid(), filter, clear), Row(new Grid(), tables, open), 590, .68);
+        browsePage.Children.Add(Card(Stack(Scroll(path, 60), selector)));
+        if (Text(database, "issue") is { Length: > 0 } issue)
+            browsePage.Children.Add(new InfoBar { IsOpen = true, IsClosable = false, Message = issue, Severity = InfoBarSeverity.Warning });
         if (!database.TryGetProperty("page", out var page)) return;
         var rows = page.GetProperty("rows");
         var columns = page.GetProperty("columns");
@@ -219,79 +246,120 @@ public sealed partial class MainWindow
         first.IsEnabled = prev.IsEnabled = offset > 0;
         next.IsEnabled = page.GetProperty("more").GetBoolean();
         string range = rows.GetArrayLength() == 0 ? "No rows" : $"Rows {offset + 1:N0}–{offset + rows.GetArrayLength():N0}";
-        browsePage.Children.Add(Heading($"{Text(page, "name")}    ·    {columns.GetArrayLength()} columns   ·   {range}"));
-        browsePage.Children.Add(Bar(first, prev, next, Link($"Review edits ({Pending})", 2)));
-        if (Text(page, "reason") is { Length: > 0 } reason) browsePage.Children.Add(Detail(reason));
-        if (rows.GetArrayLength() == 0) { browsePage.Children.Add(Card(Detail("No rows on this page."))); return; }
-        var content = Stack();
-        const int width = 8;
-        if (firstField >= columns.GetArrayLength()) firstField = 0;
-        void Draw()
+        var name = Heading(Text(page, "name"));
+        ToolTipService.SetToolTip(name, name.Text);
+        var table = Stack(RustyUi.Pair(Stack(name, Hint($"{range}  ·  {columns.GetArrayLength()} columns")),
+            RustyUi.Toolbar(first, prev, next, Link($"Review edits ({Pending})", 2)), 645, .69));
+        if (Text(page, "reason") is { Length: > 0 } reason)
+            table.Children.Add(RustyUi.Inset(Hint($"Read-only  ·  {reason}")));
+        if (rows.GetArrayLength() == 0)
+            table.Children.Add(RustyUi.Empty("\uE8A5", "No rows on this page", offset == 0
+                ? "Choose another table or view, or reload the database." : "Use First or Previous to return to an earlier page."));
+        else
         {
-            content.Children.Clear();
-            var columnsOnPage = Enumerable.Range(firstField, Math.Min(width, columns.GetArrayLength() - firstField)).ToArray();
-            var header = Bar(new TextBlock { Text = "Row", Width = 78 });
-            foreach (int c in columnsOnPage)
+            table.Children.Add(BrowseGrid(columns, rows, offset));
+            table.Children.Add(Hint("Select a row to inspect it. * marks staged values. Ctrl+PgUp / PgDn changes pages. Ctrl+S reviews only. F5 reloads."));
+        }
+        browsePage.Children.Add(Card(table));
+    }
+
+    private StackPanel BrowseGrid(JsonElement columns, JsonElement rows, long offset)
+    {
+        const int groupSize = 8;
+        int count = columns.GetArrayLength();
+        if (firstField >= count) firstField = 0;
+        var surface = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var result = Stack();
+        var previous = IconButton("\uE76B", "Previous columns");
+        var next = IconButton("\uE76C", "Next columns");
+        var range = Caption("");
+        var jump = new ComboBox { PlaceholderText = "Go to column", HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = columns.EnumerateArray().Select((name, i) => $"{i + 1}. {name}").ToArray() };
+        AutomationProperties.SetName(jump, "Go to column");
+        if (count > groupSize)
+            result.Children.Add(Row(RustyUi.Toolbar(previous, next), jump, range));
+        result.Children.Add(surface);
+
+        void Draw(int? target = null)
+        {
+            var shown = Enumerable.Range(firstField, Math.Min(groupSize, count - firstField)).ToArray();
+            previous.IsEnabled = firstField > 0;
+            next.IsEnabled = firstField + groupSize < count;
+            range.Text = $"Fields {firstField + 1}–{firstField + shown.Length} of {count}";
+            Grid Line(string number, TextBlock[] cells)
             {
-                var label = Caption(columns[c].ToString());
-                label.Width = 144;
-                ToolTipService.SetToolTip(label, label.Text);
-                header.Children.Add(label);
+                var index = RustyUi.Cell(number, true, true);
+                index.Width = 68;
+                return Row(index, RustyUi.Cells(cells.Select(cell => ((FrameworkElement)cell, 1d)).ToArray()), new Grid());
             }
-            var grid = browseRows = new ListView { SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = true, MaxHeight = 340 };
+            var titles = shown.Select(c =>
+            {
+                var first = rows.EnumerateArray().Select(row => row.GetProperty("cells")[c].ToString())
+                    .FirstOrDefault(value => value is not "NULL" and not "* NULL");
+                return RustyUi.Cell(columns[c].ToString(), first != null && Numeric(first), true);
+            }).ToArray();
+            var heading = RustyUi.Inset(Line("Row", titles));
+            heading.Padding = new Thickness(12, 7, 14, 7);
+            var grid = browseRows = new ListView { SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = true,
+                ItemContainerStyle = StyleFor("ResultItem"), MaxHeight = 520 };
             AutomationProperties.SetName(grid, "Rows. Activate a row to inspect the record.");
             grid.ItemClick += (_, args) =>
             {
                 if (Occupied) return;
-                selectedRecord = (int)((StackPanel)args.ClickedItem).Tag;
+                selectedRecord = (int)((Grid)args.ClickedItem).Tag;
                 columnSearch = "";
+                stagedOnly = false;
                 GoTo(1);
             };
             for (int n = 0; n < rows.GetArrayLength(); n++)
             {
-                int index = n;
-                var row = rows[index];
-                string rowLabel = $"{offset + index + 1}{(row.GetProperty("staged").GetBoolean() ? " *" : "")}";
-                var line = Bar(new TextBlock { Text = rowLabel, Width = 78, VerticalAlignment = VerticalAlignment.Center });
-                line.Tag = index;
-                if (Text(row, "reason") is { Length: > 0 } readOnly) ToolTipService.SetToolTip(line, readOnly);
-                foreach (int c in columnsOnPage)
-                {
-                    var text = row.GetProperty("cells")[c].ToString();
-                    var cell = new TextBlock { Text = text, Width = 144, FontFamily = new FontFamily("Consolas"),
-                        TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-                    ToolTipService.SetToolTip(cell, text);
-                    line.Children.Add(cell);
-                }
+                var row = rows[n];
+                string number = $"{offset + n + 1}{(row.GetProperty("staged").GetBoolean() ? " *" : "")}";
+                var values = shown.Select(c => DatabaseValue(row.GetProperty("cells")[c].ToString())).ToArray();
+                var line = Line(number, values);
+                line.Tag = n;
+                if (Text(row, "reason") is { Length: > 0 } reason) ToolTipService.SetToolTip(line, reason);
+                AutomationProperties.SetName(line, $"Row {number}. " +
+                    string.Join("; ", titles.Select((title, i) => $"{title.Text}: {values[i].Text}")));
                 grid.Items.Add(line);
             }
             grid.SelectedIndex = selectedRecord ?? -1;
-            if (columns.GetArrayLength() > width)
-            {
-                var left = ActionButton("Previous columns", () => { firstField -= width; Draw(); return Task.CompletedTask; });
-                var right = ActionButton("Next columns", () => { firstField += width; Draw(); return Task.CompletedTask; });
-                left.IsEnabled = firstField > 0;
-                right.IsEnabled = firstField + width < columns.GetArrayLength();
-                var jump = new ComboBox { PlaceholderText = "Go to column", HorizontalAlignment = HorizontalAlignment.Stretch,
-                    ItemsSource = columns.EnumerateArray().Select((name, i) => $"{i + 1}. {name}").ToArray() };
-                AutomationProperties.SetName(jump, "Go to the group containing a column");
-                jump.SelectionChanged += (_, _) =>
-                {
-                    if (jump.SelectedIndex < 0 || Occupied) return;
-                    int target = jump.SelectedIndex / width * width;
-                    if (target != firstField) { firstField = target; Draw(); }
-                };
-                content.Children.Add(Row(Bar(left, right), jump,
-                    Caption($"Fields {firstField + 1}–{firstField + columnsOnPage.Length} of {columns.GetArrayLength()}")));
-            }
-            header.Margin = new Thickness(12, 0, 12, 0);
-            content.Children.Add(new ScrollViewer { Content = Stack(header, grid),
+            var sheet = Stack(heading, grid);
+            sheet.Spacing = 2;
+            sheet.MinWidth = 114 + shown.Length * 132;
+            var scroller = new ScrollViewer { Content = sheet,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Enabled,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Disabled });
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Disabled };
+            scroller.SizeChanged += (_, args) => sheet.Width = Math.Max(sheet.MinWidth, args.NewSize.Width);
+            if (target.HasValue)
+            {
+                var column = titles[target.Value - firstField];
+                scroller.Loaded += (_, _) => column.StartBringIntoView();
+            }
+            surface.Content = scroller;
         }
+        previous.Click += (_, _) =>
+        {
+            if (Occupied || firstField < groupSize) return;
+            jump.SelectedIndex = -1;
+            firstField -= groupSize;
+            Draw();
+        };
+        next.Click += (_, _) =>
+        {
+            if (Occupied || firstField + groupSize >= count) return;
+            jump.SelectedIndex = -1;
+            firstField += groupSize;
+            Draw();
+        };
+        jump.SelectionChanged += (_, _) =>
+        {
+            if (jump.SelectedIndex < 0 || Occupied) return;
+            firstField = jump.SelectedIndex / groupSize * groupSize;
+            Draw(jump.SelectedIndex);
+        };
         Draw();
-        browsePage.Children.Add(Caption("Select a row to inspect it. * marks staged values. Ctrl+PgUp / PgDn pages. Ctrl+S reviews only. F5 reloads."));
-        browsePage.Children.Add(content);
+        return result;
     }
 
     private async Task ShowRecord()
@@ -300,7 +368,8 @@ public sealed partial class MainWindow
         columnFilter = null;
         if (selectedRecord is not int row)
         {
-            recordPage.Children.Add(Card(Stack(Heading("No record selected"), Detail("Choose a row on Browse to inspect its columns."), Link("Browse", 0))));
+            recordPage.Children.Add(RustyUi.Empty("\uE70F", "No record selected", "Choose a row on Browse to inspect its columns and typed values."));
+            recordPage.Children.Add(Link("Browse", 0));
             return;
         }
         if (browseRows != null)
@@ -309,7 +378,8 @@ public sealed partial class MainWindow
             browseRows.ScrollIntoView(browseRows.Items[row]);
         }
         var data = await Send(new { op = "record", revision = Revision, row });
-        recordPage.Children.Add(Heading($"{Text(data, "name")}   ·   Row {Text(data, "number")}   ·   {Pending} staged"));
+        var tableName = Heading(Text(data, "name"));
+        ToolTipService.SetToolTip(tableName, tableName.Text);
         var page = database.GetProperty("page");
         int count = page.GetProperty("rows").GetArrayLength();
         long offset = page.GetProperty("offset").GetInt64();
@@ -336,56 +406,74 @@ public sealed partial class MainWindow
         previous.IsEnabled = row > 0 || offset > 0;
         var next = ActionButton("Next record", () => Adjacent(1));
         next.IsEnabled = row + 1 < count || page.GetProperty("more").GetBoolean();
-        recordPage.Children.Add(Bar(previous, next));
-        if (Text(data, "key").Length > 0) recordPage.Children.Add(Scroll(Literal(Text(data, "key")), 90));
-        if (Text(data, "reason").Length > 0) recordPage.Children.Add(Detail(Text(data, "reason")));
-        var filter = columnFilter = new TextBox { Header = "Filter columns  ·  Ctrl+F", Text = columnSearch };
-        var stagedOnly = new CheckBox { Content = "Staged only" };
+        var details = Stack(RustyUi.Pair(Row(new Grid(), tableName, RustyUi.Badge($"Row {Text(data, "number")}")),
+            RustyUi.Toolbar(previous, next), 620, 1.2));
+        if (Text(data, "key").Length > 0) details.Children.Add(Scroll(Literal(Text(data, "key")), 90));
+        if (Text(data, "reason").Length > 0) details.Children.Add(Hint($"Read-only  ·  {Text(data, "reason")}"));
+        recordPage.Children.Add(RustyUi.Inset(details));
+        var filter = columnFilter = new TextBox { PlaceholderText = "Filter columns  ·  Ctrl+F", Text = columnSearch };
+        AutomationProperties.SetName(filter, "Filter columns");
+        var onlyEdits = new CheckBox { Content = "Staged only", IsChecked = stagedOnly };
         var results = Caption("");
-        var list = new ListView { MaxHeight = 390, SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true };
+        var fields = data.GetProperty("fields");
+        bool compare = fields.EnumerateArray().Any(f => f.GetProperty("staged").GetBoolean());
+        Grid FieldLine(FrameworkElement field, FrameworkElement original, FrameworkElement staged) => compare
+            ? RustyUi.Cells((field, 1.15), (original, 1), (staged, 1))
+            : RustyUi.Cells((field, 1), (original, 1.5));
+        var header = RustyUi.Inset(FieldLine(Caption("Column and type"), Caption("Original"), Caption("Staged")));
+        header.Padding = new Thickness(12, 6, 14, 6);
+        var list = new ListView { Header = header, MaxHeight = 520, SelectionMode = ListViewSelectionMode.None,
+            ItemContainerStyle = StyleFor("ResultItem"), IsItemClickEnabled = true };
         AutomationProperties.SetName(list, "Record fields. Select a field to inspect or stage a value.");
-        var empty = Caption("No matching columns.");
+        var empty = RustyUi.Empty("\uE721", "No matching columns", "Clear the filter or turn off Staged only to see other fields.");
         void Filter()
         {
             columnSearch = filter.Text;
             list.Items.Clear();
-            foreach (var column in data.GetProperty("fields").EnumerateArray())
+            foreach (var column in fields.EnumerateArray())
             {
                 string name = Text(column, "name");
                 bool changed = column.GetProperty("staged").GetBoolean();
-                if (stagedOnly.IsChecked == true && !changed || !name.Contains(columnSearch.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+                if (stagedOnly && !changed || !name.Contains(columnSearch.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
                 string flags = column.GetProperty("key").GetBoolean() ? "   •   Key" : column.GetProperty("generated").GetBoolean() ? "   •   Generated" : "";
                 if (column.GetProperty("required").GetBoolean()) flags += "   •   Required";
-                string title = $"{(changed ? "* " : "")}{name}  ·  {Text(column, "declared")}{flags}";
-                var item = Stack(Heading(title), Caption((changed ? "Original   " : "") + Text(column, "before")));
-                if (changed) item.Children.Add(Caption("Staged     " + Text(column, "after")));
+                string declared = Text(column, "declared") + flags;
+                var field = Stack(RustyUi.Cell((changed ? "* " : "") + name), RustyUi.Cell(declared, muted: true));
+                field.Spacing = 2;
+                string before = Text(column, "before");
+                string after = changed ? Text(column, "after") : "";
+                var item = FieldLine(field, DatabaseValue(before), DatabaseValue(after));
+                string title = $"{name} · {declared}\nOriginal: {before}" + (changed ? $"\nStaged: {after}" : "");
                 ToolTipService.SetToolTip(item, title);
+                AutomationProperties.SetName(item, title);
                 item.Tag = column.GetProperty("index").GetInt32();
-                item.Margin = new Thickness(0, 5, 0, 5);
-                item.Spacing = 2;
                 list.Items.Add(item);
             }
-            results.Text = $"{list.Items.Count} of {data.GetProperty("fields").GetArrayLength()} fields";
-            empty.Visibility = list.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            results.Text = $"{list.Items.Count} of {fields.GetArrayLength()} fields   ·   {Pending} edits staged across the database";
+            empty.Visibility = ShowIf(list.Items.Count == 0);
+            list.Visibility = ShowIf(list.Items.Count > 0);
         }
         filter.TextChanged += (_, _) => Filter();
-        stagedOnly.Click += (_, _) => Filter();
+        onlyEdits.Click += (_, _) => { stagedOnly = onlyEdits.IsChecked == true; Filter(); };
         filter.KeyDown += async (_, args) =>
         {
             if (args.Key != VirtualKey.Enter || Occupied || list.Items.Count == 0) return;
             args.Handled = true;
-            if (list.Items.Count == 1) await GuardAsync(() => Edit(row, null, (int)((StackPanel)list.Items[0]).Tag));
+            if (list.Items.Count == 1) await GuardAsync(() => Edit(row, null, (int)((Grid)list.Items[0]).Tag));
             else list.Focus(FocusState.Keyboard);
         };
-        list.ItemClick += async (_, args) => await GuardAsync(() => Edit(row, null, (int)((StackPanel)args.ClickedItem).Tag));
+        list.ItemClick += async (_, args) => await GuardAsync(() => Edit(row, null, (int)((Grid)args.ClickedItem).Tag));
         Filter();
-        recordPage.Children.Add(Card(Stack(filter, Bar(stagedOnly, results, ActionButton("Clear filter", () =>
+        var clear = ActionButton("Clear filter", () =>
         {
-            stagedOnly.IsChecked = false;
+            onlyEdits.IsChecked = stagedOnly = false;
             filter.Text = "";
             Filter();
+            filter.Focus(FocusState.Keyboard);
             return Task.CompletedTask;
-        })), Caption("Select a field to inspect its typed value or stage a change."), empty, list)));
+        });
+        recordPage.Children.Add(Card(Stack(RustyUi.Pair(filter, RustyUi.Toolbar(onlyEdits, clear), 510, 1.4), results,
+            empty, list, Hint("Select a field to inspect its typed value or stage a change."))));
     }
 
     private static void CopyOriginal(string text)
@@ -394,6 +482,15 @@ public sealed partial class MainWindow
         data.SetText(text);
         if (!Clipboard.SetContentWithOptions(data, new ClipboardContentOptions { IsAllowedInHistory = false, IsRoamable = false }))
             throw new InvalidOperationException("Cannot copy to clipboard.");
+    }
+
+    private static Border TypedValue(string label, string text, double height)
+    {
+        var value = Literal(text);
+        if (Numeric(text)) value.TextAlignment = TextAlignment.Right;
+        var scroll = Scroll(value, height);
+        AutomationProperties.SetName(scroll, label);
+        return RustyUi.Inset(Stack(Caption(label), scroll));
     }
 
     private async Task Edit(int? row, int? change, int column, Func<Task>? refreshReview = null)
@@ -410,9 +507,9 @@ public sealed partial class MainWindow
         string Normalize(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", breaks);
         // A WinUI TextBox normalizes line endings and cannot display embedded NULs verbatim.
         bool escaped = original.Contains('\0') || Normalize(original) != original;
-        var literal = new CheckBox { Content = "Edit as a JSON string with escapes", IsChecked = escaped };
+        var literal = new CheckBox { Content = new TextBlock { Text = "Edit as a JSON string with escapes", TextWrapping = TextWrapping.Wrap }, IsChecked = escaped };
         var raw = new TextBox { Header = "Value", AcceptsReturn = true, IsSpellCheckEnabled = false,
-            FontFamily = new FontFamily("Consolas"), Height = 112, MaxLength = 65536, TextWrapping = TextWrapping.Wrap,
+            FontFamily = new FontFamily("Consolas"), Height = 140, MaxLength = 65536, TextWrapping = TextWrapping.Wrap,
             Text = escaped ? JsonSerializer.Serialize(original) : original };
         string initialText = raw.Text;
         string EditedText()
@@ -423,7 +520,7 @@ public sealed partial class MainWindow
                 ? JsonSerializer.Deserialize<string>(raw.Text) ?? throw new JsonException()
                 : Normalize(raw.Text);
         }
-        var notice = Detail("");
+        var notice = Hint("");
         const string invalidString = "Enter a JSON string in double quotes. Use \\n for a line break, \\r for carriage return and \\\" for a quote.";
         string TextHelp()
         {
@@ -439,6 +536,7 @@ public sealed partial class MainWindow
         {
             string kind = type.SelectedItem?.ToString() ?? "";
             raw.IsEnabled = kind != "NULL";
+            raw.TextAlignment = kind is "INTEGER" or "REAL" ? TextAlignment.Right : TextAlignment.Left;
             literal.Visibility = ShowIf(kind == "TEXT");
             notice.Text = kind switch
             {
@@ -469,11 +567,11 @@ public sealed partial class MainWindow
         type.SelectionChanged += (_, _) => TypeChanged();
         raw.TextChanged += (_, _) => TypeChanged();
         TypeChanged();
-        var body = Stack(Caption("Original value"), Scroll(Literal(Text(data, "original")), 106));
+        var body = Stack(TypedValue("Original value", Text(data, "original"), 106));
         if (data.GetProperty("copy").ValueKind == JsonValueKind.String)
             body.Children.Add(ActionButton("Copy original", () => { CopyOriginal(Text(data, "copy")); return Task.CompletedTask; }));
         if (reason.Length == 0) body.Children.Add(Stack(type, literal, raw, notice));
-        else body.Children.Add(Detail(reason));
+        else body.Children.Add(Hint($"Read-only  ·  {reason}"));
         var error = Detail("");
         body.Children.Add(error);
         var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme,
@@ -513,7 +611,8 @@ public sealed partial class MainWindow
         if (Pending == 0)
         {
             reviewPage.Children.Clear();
-            reviewPage.Children.Add(Card(Stack(Heading("No staged edits"), Detail("Inspect a record and stage values to compare them before writing."), Link("Browse", 0))));
+            reviewPage.Children.Add(RustyUi.Empty("\uE8BD", "No staged edits",
+                "Choose a row on Browse and stage a value in Record to compare it with the original here."));
             return;
         }
         var revision = Revision;
@@ -533,16 +632,16 @@ public sealed partial class MainWindow
         var proceed = unseen.ValueKind == JsonValueKind.Number
             ? ActionButton("Review remaining edits", () => ReviewAt(unseen.GetInt32()), true)
             : ActionButton("Confirm edits", () => ConfirmWrite(data), true);
-        reviewPage.Children.Add(Card(Stack(Heading($"{Pending} cell edits across {Text(data, "rows")} rows"),
-            Detail(Text(data, "path")), Detail("Review each page. Only Write edits in the confirmation dialog modifies this file."),
-            Bar(discard, proceed))));
-        StackPanel Pages()
+        reviewPage.Children.Add(Card(Stack(RustyUi.Pair(Heading($"{Pending} cell edits across {Text(data, "rows")} rows"),
+            RustyUi.Toolbar(discard, proceed), 680), Scroll(Detail(Text(data, "path")), 90),
+            Hint("Review every page. Only Write edits in the confirmation dialog modifies this file."))));
+        Panel Pages()
         {
             var prev = ActionButton("Previous", () => ReviewAt(offset - size));
             var next = ActionButton("Next", () => ReviewAt(offset + size));
             prev.IsEnabled = offset > 0;
             next.IsEnabled = last < Pending;
-            return Bar(prev, next, Caption($"Edits {offset + 1}–{last} of {Pending}"));
+            return RustyUi.Toolbar(prev, next, RustyUi.Badge($"Edits {offset + 1}–{last} of {Pending}"));
         }
         if (Pending > size) reviewPage.Children.Add(Pages());
         Task Refresh() => ReviewAt(Pending > offset ? offset : Math.Max(0, offset - size));
@@ -555,10 +654,13 @@ public sealed partial class MainWindow
                 ShowBrowse();
                 await Refresh();
             });
-            var compare = Stack(Caption("Original"), Literal(Text(change, "before")), Caption("Proposed"), Literal(Text(change, "after")));
-            reviewPage.Children.Add(Card(Stack(Heading($"{Text(change, "table")}  ·  {Text(change, "field")}"),
-                Scroll(Literal(Text(change, "key")), 70), Scroll(compare, 250),
-                Bar(ActionButton("Revise", () => Edit(null, index, column, Refresh)), undo))));
+            var compare = RustyUi.Pair(TypedValue("Original", Text(change, "before"), 215),
+                TypedValue("Proposed", Text(change, "after"), 215), 580);
+            var field = Heading($"{Text(change, "table")}  ·  {Text(change, "field")}");
+            field.TextWrapping = TextWrapping.Wrap;
+            var editActions = RustyUi.Toolbar(ActionButton("Revise", () => Edit(null, index, column, Refresh)), undo);
+            reviewPage.Children.Add(Card(Stack(Row(new Grid(), field, editActions),
+                Scroll(Literal(Text(change, "key")), 70), compare)));
         }
         if (Pending > size) reviewPage.Children.Add(Pages());
     }
@@ -566,12 +668,12 @@ public sealed partial class MainWindow
     private async Task ConfirmWrite(JsonElement review)
     {
         if (Occupied || hostDialog || review.GetProperty("revision").GetUInt64() != Revision) return;
-        var acknowledge = new CheckBox { Content = "I reviewed the values and have a backup if needed." };
+        var acknowledge = new CheckBox { Content = new TextBlock { Text = "I reviewed the values and have a backup if needed.", TextWrapping = TextWrapping.Wrap } };
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = "Write to this database?",
-            Content = Stack(Scroll(Literal(Text(review, "path")), 100),
-                Detail($"Commit {Text(review, "count")} edits across {Text(review, "rows")} rows in one transaction. A conflict stops the write. A successful commit cannot be undone."), acknowledge),
+            Content = Scroll(Stack(RustyUi.Inset(Scroll(Literal(Text(review, "path")), 100)),
+                Detail($"Commit {Text(review, "count")} edits across {Text(review, "rows")} rows in one transaction. A conflict stops the write. A successful commit cannot be undone."), acknowledge)),
             PrimaryButtonText = "Write edits", IsPrimaryButtonEnabled = false, CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close
         };
